@@ -21,6 +21,23 @@ if (!is_dir($cacheDir) && !mkdir($cacheDir, 0775, true) && !is_dir($cacheDir)) {
     exit;
 }
 
+if ($name !== '' && $part === 'shared') {
+    @set_time_limit(180);
+    @ini_set('memory_limit', '256M');
+    $pngFile = roman_shared_preview($name, $cacheDir);
+    if ($pngFile === null) {
+        http_response_code(502);
+        header('Content-Type: application/json; charset=utf-8');
+        echo '{"error":"Roman coadd preview failed"}';
+        exit;
+    }
+    header('Content-Type: image/png');
+    header('Cache-Control: public, max-age=86400');
+    header('Content-Length: ' . filesize($pngFile));
+    readfile($pngFile);
+    exit;
+}
+
 if ($name !== '' && ($part === 'preview' || $part === 'image')) {
     $metaFile = $cacheDir . '/' . preg_replace('/[^a-z0-9_-]+/i', '_', $name) . '.color.json';
     $meta = is_file($metaFile) ? json_decode(file_get_contents($metaFile), true) : null;
@@ -297,6 +314,7 @@ function roman_mosaic($products)
             'width' => $placed['width'],
             'corners' => $placed['corners'],
             'preview' => 'api/roman_image.php?part=preview&name=' . rawurlencode($item['name']),
+            'shared' => 'api/roman_image.php?part=shared&name=' . rawurlencode($item['name']),
         ];
     }
     return $cells;
@@ -592,6 +610,254 @@ function roman_contains($polygon, $ra, $dec)
         }
     }
     return $inside;
+}
+
+function roman_shared_preview($name, $cacheDir)
+{
+    $out = $cacheDir . '/shared-' . preg_replace('/[^a-z0-9_-]+/i', '_', $name) . '.png';
+    if (is_file($out) && filesize($out) > 1000) {
+        return $out;
+    }
+    $lock = fopen($out . '.lock', 'c');
+    if ($lock) {
+        flock($lock, LOCK_EX);
+    }
+    if (is_file($out) && filesize($out) > 1000) {
+        if ($lock) {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+        return $out;
+    }
+    $ok = roman_write_shared_preview($name, $out);
+    if ($lock) {
+        flock($lock, LOCK_UN);
+        fclose($lock);
+    }
+    return $ok ? $out : null;
+}
+
+function roman_write_shared_preview($name, $out)
+{
+    $url = 'https://mast.stsci.edu/search/roman/api/v0.1/retrieve_product?product_name=' . rawurlencode($name . '/' . $name . '_coadd.asdf');
+    $block = roman_coadd_block($url);
+    if ($block === null) {
+        return false;
+    }
+    $tmp = $out . '.part';
+    $blob = $tmp . '.lz4';
+    if (!roman_range_file($url, $block['data'], $block['data'] + $block['used'] - 1, $blob)) {
+        return false;
+    }
+    $size = 768;
+    $acc = array_fill(0, $size * $size, 0.0);
+    $cnt = array_fill(0, $size * $size, 0);
+    $fp = fopen($blob, 'rb');
+    if (!$fp) {
+        return false;
+    }
+    $rowBytes = 5000 * 4;
+    $buf = '';
+    $row = 0;
+    $decoded = 0;
+    while (!feof($fp)) {
+        $lenRaw = fread($fp, 4);
+        if (strlen($lenRaw) < 4) {
+            break;
+        }
+        $len = unpack('N', $lenRaw)[1];
+        $chunk = fread($fp, $len);
+        if (strlen($chunk) < $len || $len < 4) {
+            fclose($fp);
+            @unlink($blob);
+            return false;
+        }
+        $plain = roman_lz4_block(substr($chunk, 4));
+        if ($plain === null) {
+            fclose($fp);
+            @unlink($blob);
+            return false;
+        }
+        $decoded += strlen($plain);
+        $buf .= $plain;
+        while (strlen($buf) >= $rowBytes && $row < 5000) {
+            $line = substr($buf, 0, $rowBytes);
+            $buf = substr($buf, $rowBytes);
+            $vals = unpack('g5000', $line);
+            $yy = $size - 1 - intdiv($row * $size, 5000);
+            for ($x = 0; $x < 5000; $x++) {
+                $v = $vals[$x + 1];
+                if (!is_finite($v)) {
+                    continue;
+                }
+                $xx = intdiv($x * $size, 5000);
+                $acc[$yy * $size + $xx] += $v;
+                $cnt[$yy * $size + $xx]++;
+            }
+            $row++;
+        }
+    }
+    fclose($fp);
+    @unlink($blob);
+    if ($decoded !== $block['raw'] || $row !== 5000) {
+        return false;
+    }
+    $img = imagecreatetruecolor($size, $size);
+    $lo = 0.10;
+    $hi = 8.0;
+    $norm = asinh(10);
+    for ($y = 0; $y < $size; $y++) {
+        for ($x = 0; $x < $size; $x++) {
+            $i = $y * $size + $x;
+            $v = $cnt[$i] ? $acc[$i] / $cnt[$i] : 0.0;
+            $t = max(0, min(1, ($v - $lo) / ($hi - $lo)));
+            $p = (int) round(255 * asinh(10 * $t) / $norm);
+            imagesetpixel($img, $x, $y, ($p << 16) | ((int) round($p * 0.58) << 8) | (int) round($p * 0.16));
+        }
+    }
+    imagepng($img, $tmp, 6);
+    imagedestroy($img);
+    if (!is_file($tmp) || filesize($tmp) < 1000) {
+        @unlink($tmp);
+        return false;
+    }
+    rename($tmp, $out);
+    return is_file($out);
+}
+
+function roman_coadd_block($url)
+{
+    $start = 0;
+    $carry = '';
+    $window = 4194304;
+    while ($start < 20000000) {
+        $chunk = roman_range($url, $start, $start + $window - 1);
+        if ($chunk === null) {
+            return null;
+        }
+        $data = $carry . $chunk;
+        $idx = strpos($data, "\xD3BLK");
+        if ($idx !== false) {
+            $header = substr($data, $idx, 54);
+            if (strlen($header) < 54) {
+                $header = roman_range($url, $start - strlen($carry) + $idx, $start - strlen($carry) + $idx + 53);
+            }
+            if (!is_string($header) || strlen($header) < 54) {
+                return null;
+            }
+            $headerSize = unpack('n', substr($header, 4, 2))[1];
+            $used = unpack('J', substr($header, 22, 8))[1];
+            $raw = unpack('J', substr($header, 30, 8))[1];
+            $abs = $start - strlen($carry) + $idx;
+            return [
+                'data' => $abs + 6 + $headerSize,
+                'used' => $used,
+                'raw' => $raw,
+            ];
+        }
+        $carry = substr($data, -3);
+        $start += $window;
+    }
+    return null;
+}
+
+function roman_range($url, $start, $end)
+{
+    $expect = $end - $start + 1;
+    for ($attempt = 0; $attempt < 3; $attempt++) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_RANGE => $start . '-' . $end,
+            CURLOPT_TIMEOUT => 120,
+            CURLOPT_CONNECTTIMEOUT => 8,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_HTTPHEADER => ['Accept: */*', 'User-Agent: sol-geo-radio-galaxy'],
+        ]);
+        $raw = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        if ($code === 206 && is_string($raw) && strlen($raw) === $expect) {
+            return $raw;
+        }
+        if ($code === 200 && $start === 0 && is_string($raw) && strlen($raw) >= $expect) {
+            return substr($raw, 0, $expect);
+        }
+    }
+    return null;
+}
+
+function roman_range_file($url, $start, $end, $path)
+{
+    $fp = fopen($path, 'wb');
+    if (!$fp) {
+        return false;
+    }
+    $pos = $start;
+    while ($pos <= $end) {
+        $chunkEnd = min($end, $pos + 8388607);
+        $chunk = roman_range($url, $pos, $chunkEnd);
+        if ($chunk === null) {
+            fclose($fp);
+            @unlink($path);
+            return false;
+        }
+        fwrite($fp, $chunk);
+        $pos = $chunkEnd + 1;
+    }
+    fclose($fp);
+    return is_file($path);
+}
+
+function roman_lz4_block($src)
+{
+    $n = strlen($src);
+    $out = '';
+    $i = 0;
+    while ($i < $n) {
+        $token = ord($src[$i++]);
+        $lit = $token >> 4;
+        if ($lit === 15) {
+            do {
+                if ($i >= $n) {
+                    return null;
+                }
+                $b = ord($src[$i++]);
+                $lit += $b;
+            } while ($b === 255);
+        }
+        if ($i + $lit > $n) {
+            return null;
+        }
+        $out .= substr($src, $i, $lit);
+        $i += $lit;
+        if ($i >= $n) {
+            break;
+        }
+        if ($i + 2 > $n) {
+            return null;
+        }
+        $offset = ord($src[$i]) | (ord($src[$i + 1]) << 8);
+        $i += 2;
+        if ($offset < 1 || $offset > strlen($out)) {
+            return null;
+        }
+        $match = ($token & 15) + 4;
+        if (($token & 15) === 15) {
+            do {
+                if ($i >= $n) {
+                    return null;
+                }
+                $b = ord($src[$i++]);
+                $match += $b;
+            } while ($b === 255);
+        }
+        $start = strlen($out) - $offset;
+        for ($k = 0; $k < $match; $k++) {
+            $out .= $out[$start + $k];
+        }
+    }
+    return $out;
 }
 
 function roman_http($url, $body, $timeout)

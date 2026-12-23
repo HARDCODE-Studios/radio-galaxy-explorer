@@ -458,7 +458,31 @@ body.radio-page.rg-fs-lock {
     z-index: 8;
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 4px;
+    max-width: calc(100% - 24px);
+}
+
+.rg-roman-blend {
+    display: flex;
+    align-items: center;
+    margin: 0;
+    padding: 5px 8px;
+    background: rgba(8, 16, 28, 0.62);
+    border-radius: 8px;
+    pointer-events: auto;
+    backdrop-filter: blur(8px);
+}
+
+.rg-roman-blend[hidden],
+#rg-underlay-chip[hidden] {
+    display: none;
+}
+
+.rg-roman-blend input {
+    width: 72px;
+    margin: 0;
+    accent-color: #e29f2d;
 }
 
 .rg-pane:last-child .rg-chip-row {

@@ -99,8 +99,22 @@ $rgJsVer = filemtime(__DIR__ . '/assets/js/components/radio-galaxy.mjs');
                         <option value="panstarrs">PanSTARRS g</option>
                         <option value="roman">Roman WFI</option>
                     </select>
-                    <span id="rg-underlay" class="rg-chip-read" hidden>DSS2 Red</span>
                     <span id="rg-optical-status" class="rg-chip-state" hidden></span>
+                </label>
+                <label class="rg-chip" id="rg-underlay-chip" hidden>
+                    <select id="rg-underlay" aria-label="Roman background survey">
+                        <option value="dss2">DSS2 Red</option>
+                        <option value="dss2b">DSS2 Blue</option>
+                        <option value="dss2ir">DSS2 IR</option>
+                        <option value="2mass">2MASS J</option>
+                        <option value="2massh">2MASS H</option>
+                        <option value="2massk">2MASS K</option>
+                        <option value="wise">WISE 3.4</option>
+                        <option value="panstarrs">PanSTARRS g</option>
+                    </select>
+                </label>
+                <label class="rg-roman-blend" id="rg-roman-blend" hidden>
+                    <input id="rg-roman-opacity" type="range" min="0" max="100" value="100" aria-label="Roman blend">
                 </label>
             </div>
         </section>
@@ -143,7 +157,7 @@ $rgJsVer = filemtime(__DIR__ . '/assets/js/components/radio-galaxy.mjs');
     </div>
     <div class="rg-readout">
         <p id="rg-coordinates" class="rg-coordinates"></p>
-        <p id="rg-status" class="rg-status" role="status" aria-live="polite">Loading the local sky viewerâ€¦</p>
+        <p id="rg-status" class="rg-status" role="status" aria-live="polite">Loading the local sky viewer…</p>
     </div>
 
     <div class="rg-dock" id="rg-dock">
@@ -167,7 +181,7 @@ $rgJsVer = filemtime(__DIR__ . '/assets/js/components/radio-galaxy.mjs');
         <label class="rg-field rg-blend">Width
             <span class="rg-inline">
                 <input id="rg-fov" type="range" min="0.08" max="120" step="0.05" value="10" aria-label="Width in arcminutes" disabled>
-                <output id="rg-fov-value">10â€²</output>
+                <output id="rg-fov-value">10′</output>
             </span>
         </label>
         <label class="rg-field rg-blend">Blend

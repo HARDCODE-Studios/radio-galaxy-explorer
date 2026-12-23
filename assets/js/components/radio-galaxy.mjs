@@ -52,6 +52,50 @@ function cursorModeFromParam(value) {
 let catalogueDoc = null, allSources = [];
 function setActions(disabled) { for (const id of ACTION_IDS) { const el = $(id); if (el) el.disabled = disabled; } }
 function opticalSurvey() { return OPTICAL[$('rg-optical-survey').value] || OPTICAL.dss2; }
+function romanUnderlayId() {
+    const id = $('rg-underlay') && $('rg-underlay').value;
+    return OPTICAL[id] && id !== 'roman' ? id : 'dss2';
+}
+function romanUnderlay() { return OPTICAL[romanUnderlayId()] || OPTICAL.dss2; }
+function romanBlend() {
+    const value = Number($('rg-roman-opacity') && $('rg-roman-opacity').value);
+    return Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 100;
+}
+function syncRomanChrome() {
+    const on = romanSelected();
+    const chip = $('rg-underlay-chip');
+    const blend = $('rg-roman-blend');
+    if (chip) chip.hidden = !on;
+    if (blend) blend.hidden = !on;
+}
+function opticalFxFilter() {
+    const v = fx.optical;
+    if (!v || fxNeutral('optical')) return '';
+    const parts = [
+        'brightness(' + v.brightness + '%)',
+        'brightness(' + (100 + v.exposure) + '%)',
+        'contrast(' + v.contrast + '%)',
+        'saturate(' + v.saturate + '%)',
+        'hue-rotate(' + (v.hue + v.temperature * -0.35) + 'deg)',
+        'sepia(' + (v.sepia + Math.max(0, v.temperature)) + '%)',
+        'invert(' + v.invert + '%)',
+        'grayscale(' + v.grayscale + '%)',
+        v.blur ? 'blur(' + v.blur + 'px)' : '',
+        'opacity(' + v.opacity + '%)'
+    ];
+    if (v.gamma !== 100 || v.clarity || v.sharp) parts.push('url(#rg-fx-optical)');
+    return parts.filter(Boolean).join(' ');
+}
+function applyRomanLook() {
+    const parent = views[0] && views[0].getParentDiv();
+    if (!parent) return;
+    const filter = opticalFxFilter();
+    const opacity = String(romanBlend() / 100);
+    for (const img of parent.querySelectorAll(':scope > .rg-roman-img')) {
+        img.style.filter = filter;
+        img.style.opacity = opacity;
+    }
+}
 function radioSurvey() { return RADIO[$('rg-radio-survey').value] || RADIO.nvss; }
 function usesLocalRadio() {
     if (!source || !source.local) return false;
@@ -271,8 +315,7 @@ function updateLinks() {
     else if (!busy && source.local && source.fov && (separation + v.fov / 2 > source.fov / 2)) status('At or beyond a cached image boundary. Black areas may have no loaded pixels. Recenter to the example.', true);
     else if (!busy && !source.local) { const note = coverageNote(v.dec); status(note || beamHint(v.dec), Boolean(note)); }
     else if (!busy) status('');
-    const underlay = $('rg-underlay');
-    if (underlay) underlay.hidden = !romanSelected();
+    syncRomanChrome();
 }
 function sync(from, to) {
     trackRomanPhoto();
@@ -376,7 +419,6 @@ let romanUrl = '';
 let fieldContext = null;
 let gaiaPins = [];
 let romanBoxes = [];
-const ROMAN_COLOR = {F062: '#7ecbff', F087: '#8fd0c4', F106: '#c6e38a', F129: '#e2d36a', F146: '#e2b15a', F158: '#e29f2d', F184: '#e07a4a', F213: '#e06a5a'};
 function fieldRadius(item) {
     return Math.min(30, Math.max(3, (item.fov || 10 / 60) * 60));
 }
@@ -471,33 +513,9 @@ function paintField(data, here) {
         host.append(list);
     }
 
-    const groups = new Map();
-    for (const item of products) {
-        if (!Array.isArray(item.polygon) || item.polygon.length < 3) continue;
-        const key = item.polygon.map((point) => point[0].toFixed(3) + ',' + point[1].toFixed(3)).join(';');
-        if (!groups.has(key)) groups.set(key, {polygon: item.polygon, filters: [], program: item.program || ''});
-        const group = groups.get(key);
-        if (item.filter && !group.filters.includes(item.filter)) group.filters.push(item.filter);
-        if (!group.program && item.program) group.program = item.program;
-    }
     romanBoxes = [];
-    const showBox = romanSelected() && !romanPhotos.length;
-    const shapes = [];
-    if (showBox) {
-        for (const group of groups.values()) {
-            const tip = 'Roman WFI skycell\nClick to load' + (group.filters.length ? '\n' + group.filters.join(' ') : '') + (group.program ? '\nProgram ' + group.program : '');
-            const shape = A.polygon(group.polygon, {color: ROMAN_COLOR[group.filters[0]] || '#e2b15a', fill: false, lineWidth: 1});
-            shapes.push(shape);
-            romanBoxes.push({polygon: group.polygon, tip});
-        }
-    }
     for (const view of views) {
-        if (!view._roman) {
-            view._roman = A.graphicOverlay({name: 'Roman WFI', color: '#e2b15a', lineWidth: 1});
-            view.addOverlay(view._roman);
-        }
-        view._roman.removeAll();
-        if (view === views[0] && shapes.length) view._roman.addFootprints(shapes);
+        if (view._roman) view._roman.removeAll();
         if (view._gaia) {
             try { view.removeLayer(view._gaia); } catch (_) {}
             view._gaia = null;
@@ -1527,6 +1545,7 @@ function placeRomanPhoto() {
             matrix[2], matrix[5], 0, matrix[8]
         ].join(',') + ')';
     }
+    applyRomanLook();
 }
 let romanPlaceFrame = 0;
 function trackRomanPhoto() {
@@ -1604,6 +1623,30 @@ async function romanBuffer(response, from, to) {
     }
     return out.buffer;
 }
+async function romanUpgradeShared(epoch, token) {
+    const [ra, dec] = views[0] ? views[0].getRaDec() : [0, 0];
+    const queue = romanPhotos
+        .filter((photo) => photo.shared && photo.url !== photo.shared)
+        .sort((a, b) => Math.hypot((a.ra - ra) * Math.cos(dec * Math.PI / 180), a.dec - dec) - Math.hypot((b.ra - ra) * Math.cos(dec * Math.PI / 180), b.dec - dec));
+    const workers = Array.from({length: Math.min(2, queue.length)}, async () => {
+        while (queue.length) {
+            const photo = queue.shift();
+            if (!photo || epoch !== romanEpoch || token !== generation || !romanSelected()) return;
+            let ready = false;
+            for (let attempt = 0; attempt < 2 && !ready; attempt++) {
+                try {
+                    await romanPreviewReady(photo.shared);
+                    ready = true;
+                } catch (_) {}
+            }
+            if (!ready) continue;
+            if (epoch !== romanEpoch || token !== generation || !romanSelected()) return;
+            photo.url = photo.shared;
+            placeRomanPhoto();
+        }
+    });
+    await Promise.all(workers);
+}
 function romanPreviewReady(url) {
     return new Promise((resolve, reject) => {
         const img = new Image();
@@ -1646,29 +1689,42 @@ async function loadRomanImage(fit) {
         if (epoch !== romanEpoch || token !== generation || !romanSelected()) return false;
         const cells = Array.isArray(listed && listed.cells) ? listed.cells.filter((cell) => cell && cell.name && cell.preview && Array.isArray(cell.corners)) : [];
         if (!cells.length) throw new Error('Roman preview unavailable');
-        const pending = cells.filter((cell) => !romanPhotos.some((photo) => photo.name === cell.name));
+        const [viewRa, viewDec] = views[0].getRaDec();
+        const pending = cells.filter((cell) => !romanPhotos.some((photo) => photo.name === cell.name))
+            .sort((a, b) => Math.hypot((Number(a.ra) - viewRa) * Math.cos(viewDec * Math.PI / 180), Number(a.dec) - viewDec) - Math.hypot((Number(b.ra) - viewRa) * Math.cos(viewDec * Math.PI / 180), Number(b.dec) - viewDec));
         const opened = views[0].getFov()[0];
         let loaded = 0;
         let failed = 0;
-        const workers = Array.from({length: Math.min(3, pending.length)}, async () => {
+        const workers = Array.from({length: Math.min(2, pending.length)}, async () => {
             while (pending.length) {
                 const cell = pending.shift();
+                const shared = cell.shared || ('api/roman_image.php?part=shared&name=' + encodeURIComponent(cell.name));
+                let url = shared;
                 try {
-                    await romanPreviewReady(cell.preview);
-                    if (epoch !== romanEpoch || token !== generation || !romanSelected()) return;
-                    if (!romanPhotos.some((photo) => photo.name === cell.name)) {
-                        romanPhotos.push({
-                            name: cell.name,
-                            url: cell.preview,
-                            corners: cell.corners,
-                            ra: Number(cell.ra),
-                            dec: Number(cell.dec),
-                            width: Number(cell.width) || 0.08
-                        });
-                        trackRomanPhoto();
-                    }
+                    await romanPreviewReady(shared);
                 } catch (_) {
-                    failed++;
+                    url = cell.preview;
+                    try {
+                        await romanPreviewReady(cell.preview);
+                    } catch (_) {
+                        failed++;
+                        loaded++;
+                        romanPercent(40 + 50 * loaded / Math.max(1, cells.length));
+                        continue;
+                    }
+                }
+                if (epoch !== romanEpoch || token !== generation || !romanSelected()) return;
+                if (!romanPhotos.some((photo) => photo.name === cell.name)) {
+                    romanPhotos.push({
+                        name: cell.name,
+                        url,
+                        shared,
+                        corners: cell.corners,
+                        ra: Number(cell.ra),
+                        dec: Number(cell.dec),
+                        width: Number(cell.width) || 0.08
+                    });
+                    trackRomanPhoto();
                 }
                 loaded++;
                 romanPercent(40 + 50 * loaded / Math.max(1, cells.length));
@@ -1693,6 +1749,7 @@ async function loadRomanImage(fit) {
             pinFov(next);
         }
         updateLinks();
+        romanUpgradeShared(epoch, token);
         return true;
     } catch (error) {
         if (epoch !== romanEpoch || token !== generation) return false;
@@ -1726,7 +1783,7 @@ function scheduleRoman() {
 }
 function fillGrid(side = 'both') {
     if (!views.length || !source) return;
-    if (source.local && side !== 'radio') return;
+    if (source.local && side !== 'radio' && !(romanSelected() && romanUnderlayId() !== 'dss2')) return;
     discardQueue(side === 'both' ? null : side);
     const token = generation;
     const opticalStamp = opticalEpoch;
@@ -1736,8 +1793,8 @@ function fillGrid(side = 'both') {
     const optical = opticalSurvey();
     const radio = radioSurvey();
     const romanView = romanSelected();
-    const base = romanView ? OPTICAL.dss2 : optical;
-    const opticalCovered = !uncovered.has(coverKey(romanView ? 'dss2' : $('rg-optical-survey').value, dec));
+    const base = romanView ? romanUnderlay() : optical;
+    const opticalCovered = !uncovered.has(coverKey(romanView ? romanUnderlayId() : $('rg-optical-survey').value, dec));
     const opticalOn = side !== 'radio' && opticalCovered;
     const radioOn = side !== 'optical' && inFootprint(radio, dec) && !uncovered.has(coverKey($('rg-radio-survey').value, dec));
     if (side !== 'radio' && !romanView && !opticalCovered) {
@@ -1816,11 +1873,22 @@ function fillGrid(side = 'both') {
     pump();
     if (Number($('rg-opacity').value) > 0) ensureRemoteBlends();
 }
+function romanSkyUnderlay() { return romanSelected() && !(source && source.local && romanUnderlayId() === 'dss2'); }
+function loadRomanUnderlay() {
+    if (!source || !views.length || !romanSelected()) return;
+    dropPrefix(['o:', 'optical']);
+    if (source.local && romanUnderlayId() === 'dss2') {
+        loadImage(views[0], source.optical, 'optical', {colormap: 'grayscale', stretch: 'asinh', minCut: source.optical.cuts[0], maxCut: source.optical.cuts[1]}, generation).catch(() => {});
+        return;
+    }
+    fillGrid('optical');
+}
 function scheduleGrid() {
-    if (!source || !views.length || (source.local && usesLocalRadio())) return;
+    if (!source || !views.length) return;
+    if (source.local && usesLocalRadio() && !romanSkyUnderlay()) return;
     clearTimeout(gridTimer);
     gridTimer = setTimeout(() => {
-        if (!busy && source) fillGrid(source.local ? 'radio' : 'both');
+        if (!busy && source) fillGrid(source.local ? (romanSkyUnderlay() ? 'both' : 'radio') : 'both');
     }, 400);
 }
 function sourceLabel(item) { return item ? item.name : ''; }
@@ -2072,7 +2140,8 @@ async function selectSource(id, restore = null) {
         for (const view of views) { view.gotoRaDec(...center); view.setFoV(fov); }
         const showBlend = Number($('rg-opacity').value) > 0;
         const wantRoman = romanSelected();
-        keepFov(() => loadImage(views[0], source.optical, 'optical', {colormap: 'grayscale', stretch: 'asinh', minCut: source.optical.cuts[0], maxCut: source.optical.cuts[1]}, token))
+        if (wantRoman && romanUnderlayId() !== 'dss2') fillGrid('optical');
+        else keepFov(() => loadImage(views[0], source.optical, 'optical', {colormap: 'grayscale', stretch: 'asinh', minCut: source.optical.cuts[0], maxCut: source.optical.cuts[1]}, token))
             .then(() => { if (token === generation && !romanSelected()) chipState('rg-optical-status', true); })
             .catch(() => { if (token === generation && !romanSelected()) { chipState('rg-optical-status', false, 'Unavailable'); imageFailure = true; status('The optical image did not load.', true); } });
         keepFov(() => loadImage(views[1], source.radio, 'radio', {colormap: 'magma', stretch: 'asinh', minCut: source.radio.cuts[0], maxCut: source.radio.cuts[1]}, token))
@@ -2146,6 +2215,8 @@ async function init() {
     loadRomanCoverage();
     const params = new URLSearchParams(location.hash.slice(1));
     if (OPTICAL[params.get('opt')]) $('rg-optical-survey').value = params.get('opt');
+    if (OPTICAL[params.get('bg')] && params.get('bg') !== 'roman') $('rg-underlay').value = params.get('bg');
+    if (finite(params.get('rblend'), 0, 100)) $('rg-roman-opacity').value = params.get('rblend');
     if (RADIO[params.get('rad')]) { $('rg-radio-survey').value = params.get('rad'); radioLocked = true; }
     if (params.get('labels') === '0' || params.get('roman') === '0') { labelsOn = false; $('rg-labels').setAttribute('aria-pressed', 'false'); }
     pendingShare = {grid: params.get('grid') === '1', cursor: cursorModeFromParam(params.get('cursor')), ofx: params.get('ofx') || '', rfx: params.get('rfx') || ''};
@@ -2241,9 +2312,7 @@ async function init() {
             releaseRomanUrl();
             if (fieldContext) paintField(fieldContext, source);
             if (romanSelected()) {
-                if (source.local) {
-                    loadImage(views[0], source.optical, 'optical', {colormap: 'grayscale', stretch: 'asinh', minCut: source.optical.cuts[0], maxCut: source.optical.cuts[1]}, generation).catch(() => {});
-                } else fillGrid('optical');
+                loadRomanUnderlay();
                 loadRomanImage(true);
                 updateLinks();
                 return;
@@ -2284,7 +2353,14 @@ async function init() {
     };
     $('rg-optical-survey').addEventListener('change', () => reloadSide('optical'));
     $('rg-radio-survey').addEventListener('change', () => reloadSide('radio'));
-    for (const select of [$('rg-optical-survey'), $('rg-radio-survey')]) {
+    $('rg-underlay').addEventListener('change', () => {
+        if (!romanSelected() || !source || !views.length) return;
+        opticalEpoch++;
+        loadRomanUnderlay();
+        updateLinks();
+    });
+    $('rg-roman-opacity').addEventListener('input', applyRomanLook);
+    for (const select of [$('rg-optical-survey'), $('rg-radio-survey'), $('rg-underlay')]) {
         const chip = select.closest('.rg-chip');
         const menu = document.createElement('ul');
         menu.className = 'rg-chip-menu';
@@ -2298,6 +2374,7 @@ async function init() {
             const dec = views.length ? views[0].getRaDec()[1] : (source ? source.dec : 0);
             for (const option of select.options) {
                 const survey = catalog[option.value];
+                if (select.id === 'rg-underlay' && option.value === 'roman') continue;
                 if (survey && (!inFootprint(survey, dec) || uncovered.has(coverKey(option.value, dec)))) continue;
                 const li = document.createElement('li');
                 const button = document.createElement('button');
@@ -2341,7 +2418,7 @@ async function init() {
         const minutes = Number($('rg-fov').value);
         if (source.local) {
             views[0].setFoV(Math.min(minutes / 60, source.fov));
-            if (!usesLocalRadio()) { clearTimeout(gridTimer); fillGrid('radio'); }
+            if (!usesLocalRadio() || romanSkyUnderlay()) { clearTimeout(gridTimer); fillGrid(romanSkyUnderlay() ? 'both' : 'radio'); }
             return;
         }
         clearTimeout(gridTimer);
@@ -2414,6 +2491,10 @@ async function init() {
     $('rg-link').addEventListener('click', async () => {
         const v = currentView();
         const params = new URLSearchParams({source: v.source, ra: v.ra.toFixed(8), dec: v.dec.toFixed(8), fov: v.fov.toFixed(8), opacity: String(v.opacity), opt: $('rg-optical-survey').value, rad: $('rg-radio-survey').value});
+        if (romanSelected()) {
+            params.set('bg', romanUnderlayId());
+            params.set('rblend', String(romanBlend()));
+        }
         if (marks.length) params.set('marks', JSON.stringify(marks.map((mark) => ({ra: Number(mark.ra.toFixed(6)), dec: Number(mark.dec.toFixed(6)), label: mark.label, hidden: !!mark.hidden}))));
         const notes = $('rg-notes').value.trim();
         if (notes) params.set('notes', notes.slice(0, 2000));
@@ -3013,6 +3094,7 @@ function applyFx(side) {
     const canvas = document.querySelector('#' + sky + ' canvas.aladin-imageCanvas');
     document.querySelector('.rg-fx[data-side="' + side + '"]')?.classList.toggle('is-on', !fxNeutral(side));
     writeFxSvg(side);
+    if (side === 'optical') applyRomanLook();
     if (!canvas) return;
     if (fxNeutral(side)) { canvas.style.filter = ''; return; }
     const parts = [
