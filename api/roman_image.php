@@ -314,7 +314,7 @@ function roman_mosaic($products)
             'width' => $placed['width'],
             'corners' => $placed['corners'],
             'preview' => 'api/roman_image.php?part=preview&name=' . rawurlencode($item['name']),
-            'shared' => 'api/roman_image.php?part=shared&name=' . rawurlencode($item['name']),
+            'shared' => 'api/roman_image.php?part=shared&v=2&name=' . rawurlencode($item['name']),
         ];
     }
     return $cells;
@@ -614,7 +614,7 @@ function roman_contains($polygon, $ra, $dec)
 
 function roman_shared_preview($name, $cacheDir)
 {
-    $out = $cacheDir . '/shared-' . preg_replace('/[^a-z0-9_-]+/i', '_', $name) . '.png';
+    $out = $cacheDir . '/shared2-' . preg_replace('/[^a-z0-9_-]+/i', '_', $name) . '.png';
     if (is_file($out) && filesize($out) > 1000) {
         return $out;
     }
@@ -703,15 +703,23 @@ function roman_write_shared_preview($name, $out)
         return false;
     }
     $img = imagecreatetruecolor($size, $size);
-    $lo = 0.10;
-    $hi = 8.0;
-    $norm = asinh(10);
+    $sample = [];
+    for ($i = 0; $i < $size * $size; $i++) {
+        if ($cnt[$i]) {
+            $sample[] = $acc[$i] / $cnt[$i];
+        }
+    }
+    sort($sample, SORT_NUMERIC);
+    $sky = $sample ? $sample[(int) floor((count($sample) - 1) * 0.18)] : 0.0;
+    $lo = 0.0;
+    $hi = 1.6;
+    $norm = asinh(12);
     for ($y = 0; $y < $size; $y++) {
         for ($x = 0; $x < $size; $x++) {
             $i = $y * $size + $x;
-            $v = $cnt[$i] ? $acc[$i] / $cnt[$i] : 0.0;
+            $v = $cnt[$i] ? ($acc[$i] / $cnt[$i]) - $sky : 0.0;
             $t = max(0, min(1, ($v - $lo) / ($hi - $lo)));
-            $p = (int) round(255 * asinh(10 * $t) / $norm);
+            $p = (int) round(255 * asinh(12 * $t) / $norm);
             imagesetpixel($img, $x, $y, ($p << 16) | ((int) round($p * 0.58) << 8) | (int) round($p * 0.16));
         }
     }

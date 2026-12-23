@@ -695,14 +695,6 @@ function ringAt(event) {
             const dist = Math.hypot(event.clientX - pt.clientX, event.clientY - pt.clientY);
             if (dist <= radius + pad && dist < bestD) { best = hit; bestD = dist; }
         }
-        if (best) continue;
-        let bestArea = Infinity;
-        for (const box of romanBoxes) {
-            const pts = box.polygon.map((point) => skyPx(index, point[0], point[1])).filter(Boolean);
-            if (pts.length < 3 || !pointInScreenPoly(event.clientX, event.clientY, pts)) continue;
-            const area = screenPolyArea(pts);
-            if (area < bestArea) { best = {tip: box.tip, kind: 'roman'}; bestArea = area; }
-        }
     }
     return best;
 }
@@ -1698,20 +1690,20 @@ async function loadRomanImage(fit) {
         const workers = Array.from({length: Math.min(2, pending.length)}, async () => {
             while (pending.length) {
                 const cell = pending.shift();
-                const shared = cell.shared || ('api/roman_image.php?part=shared&name=' + encodeURIComponent(cell.name));
-                let url = shared;
-                try {
-                    await romanPreviewReady(shared);
-                } catch (_) {
-                    url = cell.preview;
+                const shared = cell.shared || ('api/roman_image.php?part=shared&v=2&name=' + encodeURIComponent(cell.name));
+                const url = shared;
+                let ready = false;
+                for (let attempt = 0; attempt < 2 && !ready; attempt++) {
                     try {
-                        await romanPreviewReady(cell.preview);
-                    } catch (_) {
-                        failed++;
-                        loaded++;
-                        romanPercent(40 + 50 * loaded / Math.max(1, cells.length));
-                        continue;
-                    }
+                        await romanPreviewReady(shared);
+                        ready = true;
+                    } catch (_) {}
+                }
+                if (!ready) {
+                    failed++;
+                    loaded++;
+                    romanPercent(40 + 50 * loaded / Math.max(1, cells.length));
+                    continue;
                 }
                 if (epoch !== romanEpoch || token !== generation || !romanSelected()) return;
                 if (!romanPhotos.some((photo) => photo.name === cell.name)) {
@@ -2551,7 +2543,6 @@ const pressStart = (event) => {
     if (pin) { namePress = {x: event.clientX, y: event.clientY, pin}; return; }
     const hit = views.length ? ringAt(event) : null;
     if (hit && hit.kind === 'gaia') namePress = {x: event.clientX, y: event.clientY, star: hit};
-    else if (hit && hit.kind === 'roman') namePress = {x: event.clientX, y: event.clientY, roman: true};
     else namePress = null;
 };
 const pressEnd = (event) => {
@@ -2561,7 +2552,6 @@ const pressEnd = (event) => {
     if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 14) return;
     const pin = namePinAt(event);
     if (pin && pin._object) { showTip(''); openObject(pin._object); return; }
-    if (press.roman) { showTip(''); openRomanBox(); return; }
     if (press.star) { showTip(''); openStar(press.star); }
 };
 stage?.addEventListener('pointerdown', pressStart, true);
